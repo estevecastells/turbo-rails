@@ -5,6 +5,40 @@
 # using the view helper <tt>Turbo::StreamsHelper#turbo_stream_from(*streamables)</tt>.
 # If the signed stream name cannot be verified, the subscription is rejected.
 #
+# == Authorizing subscriptions
+#
+# A signed stream name proves that the application rendered <tt>turbo_stream_from</tt> for those streamables at some
+# point. It does not expire, and the channel does not check who presents it: any connection the application accepts
+# can subscribe with it, including a signed-in user who has since lost access to the record.
+# To check every subscription against the connection that makes it, configure an authorizer:
+#
+#   # config/initializers/turbo.rb
+#   Rails.application.config.turbo.streams_channel_authorizer = ->(channel, stream_name) do
+#     record = GlobalID::Locator.locate(stream_name.split(":").first)
+#     record.present? && channel.current_user&.can_access?(record)
+#   rescue ActiveRecord::RecordNotFound
+#     false
+#   end
+#
+# The authorizer is called with the channel, which exposes the connection identifiers (like <tt>current_user</tt>) and
+# <tt>params</tt>, and with the verified stream name. The stream name is the streamables passed to
+# <tt>turbo_stream_from</tt>, each one turned into its <tt>to_gid_param</tt> or <tt>to_param</tt> and joined with
+# <tt>:</tt>. The example above therefore rejects streams named with plain strings, for which
+# <tt>GlobalID::Locator.locate</tt> returns +nil+, and streams of records that have been deleted since the page was
+# rendered. An application that also streams from plain strings needs a branch for those.
+#
+# The subscription is rejected unless the authorizer returns a truthy value. If the authorizer raises, the
+# subscription is rejected too, and the error is logged and reported through <tt>Rails.error</tt>. Without an
+# authorizer, any verified stream name is accepted.
+#
+# The authorizer runs every time a subscription is made, which includes the resubscription that follows a reconnect.
+# To stop streaming to a user whose access was revoked while their page is open, disconnect them and let the
+# authorizer reject the resubscription:
+#
+#   ActionCable.server.remote_connections.where(current_user: user).disconnect
+#
+# == Custom channels
+#
 # In case if custom behavior is desired, one can create their own channel and re-use some of the primitives from
 # helper modules like <tt>Turbo::Streams::StreamName</tt>:
 #
@@ -31,15 +65,32 @@
 #
 #   <%= turbo_stream_from 'room', channel: CustomChannel %>
 #
+# The channel named in the page is chosen by the client, and every channel verifies signed stream names with the same
+# <tt>Turbo.signed_stream_verifier</tt>. A signed stream name rendered for a custom channel is therefore also accepted
+# by <tt>Turbo::StreamsChannel</tt>, so a check that only lives in the custom channel can be skipped by subscribing
+# to <tt>Turbo::StreamsChannel</tt> instead. Authorization that must hold belongs in the authorizer described above.
+# The authorizer is only consulted by <tt>Turbo::StreamsChannel#subscribed</tt>: a custom channel has to inherit from
+# <tt>Turbo::StreamsChannel</tt> and call +super+, or make its own check.
+#
 class Turbo::StreamsChannel < ActionCable::Channel::Base
   extend Turbo::Streams::Broadcasts, Turbo::Streams::StreamName
   include Turbo::Streams::StreamName::ClassMethods
 
   def subscribed
-    if stream_name = verified_stream_name_from_params
+    if (stream_name = verified_stream_name_from_params) && subscription_allowed?(stream_name)
       stream_from stream_name
     else
       reject
     end
   end
+
+  private
+    def subscription_allowed?(stream_name)
+      authorizer = Turbo.streams_channel_authorizer
+      authorizer.nil? || authorizer.call(self, stream_name)
+    rescue => error
+      logger.error "#{self.class.name} authorizer raised #{error.class}: #{error.message}"
+      Rails.error.report(error, handled: true)
+      false
+    end
 end

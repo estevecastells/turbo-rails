@@ -49,6 +49,7 @@ module Turbo
     initializer "turbo.configs" do
       config.after_initialize do |app|
         Turbo.draw_routes = app.config.turbo.draw_routes != false
+        Turbo.streams_channel_authorizer ||= app.config.turbo.streams_channel_authorizer
       end
     end
 

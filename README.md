@@ -102,6 +102,31 @@ Use the [`turbo_stream_from` helper](https://rubydoc.info/github/hotwired/turbo-
 
 Use `dom_id(todo)` as the ID of the todo partial's root element so broadcasts can target it. Broadcast from [model callbacks](https://rubydoc.info/github/hotwired/turbo-rails/main/Turbo/Broadcastable/ClassMethods#broadcasts-instance_method) or directly through [`Turbo::StreamsChannel`](https://rubydoc.info/github/hotwired/turbo-rails/main/Turbo/Streams/Broadcasts).
 
+### Authorizing Turbo Stream subscriptions
+
+`turbo_stream_from` embeds a signed stream name in the page. The signature stops a client from subscribing to a stream the application never rendered, but it does not expire and the channel does not check who presents it: any connection your application accepts can subscribe with it, including a signed-in user who has since lost access to the record. Passing `channel:` does not change that, because the client picks the channel and `Turbo::StreamsChannel` accepts the same signed name.
+
+To check each subscription against the connection that makes it, configure an authorizer. It receives the channel (with your connection identifiers, such as `current_user`) and the verified stream name. The subscription is rejected unless it returns a truthy value:
+
+```ruby
+# config/initializers/turbo.rb
+Rails.application.config.turbo.streams_channel_authorizer = ->(channel, stream_name) do
+  # <%= turbo_stream_from @project, :tasks %> streams from "#{@project.to_gid_param}:tasks"
+  project = GlobalID::Locator.locate(stream_name.split(":").first)
+  project.present? && channel.current_user&.member_of?(project)
+rescue ActiveRecord::RecordNotFound
+  false
+end
+```
+
+This example also rejects streams named with plain strings, so add a branch for those if you use them. The authorizer runs on every subscription, including the one a client makes after it reconnects. When a user loses access while a page is open, disconnect them so that the authorizer rejects the resubscription:
+
+```ruby
+ActionCable.server.remote_connections.where(current_user: user).disconnect
+```
+
+Without an authorizer, `Turbo::StreamsChannel` accepts any verified stream name, as before. See the [`Turbo::StreamsChannel` documentation](https://rubydoc.info/github/hotwired/turbo-rails/main/Turbo/StreamsChannel) for details.
+
 ### Testing Turbo Stream Broadcasts
 
 Receiving server-generated Turbo Broadcasts requires a connected Web Socket.

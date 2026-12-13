@@ -45,6 +45,10 @@ module Turbo::StreamsHelper
   #
   #   <%= turbo_stream_from "room", channel: RoomChannel %>
   #
+  # The channel name is part of the page, so the client can change it, and <tt>Turbo::StreamsChannel</tt> accepts
+  # the same signed stream name. Do not rely on a custom channel alone to authorize subscribers; see "Authorizing
+  # subscriptions" in <tt>Turbo::StreamsChannel</tt>.
+  #
   # It is also possible to pass additional parameters to the channel by passing them through `data` attributes:
   #
   #   <%= turbo_stream_from "room", channel: RoomChannel, data: {room_name: "room #1"} %>
